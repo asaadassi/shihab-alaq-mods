@@ -1,6 +1,6 @@
-# Builds every mod against the Shihab Alaq engine and publishes the store to the "store" branch
-# (catalog.json, sources, DLLs). The catalog is then signed on the publisher's computer
-# (scripts/Sign-Catalog.ps1); until then the app keeps using the last signed catalog.
+# Builds every mod against the Shihab Alaq engine and puts the store in the "store-next" branch
+# (catalog.json, sources, DLLs). The publisher signs it on their own computer (scripts/Sign-Catalog.ps1), which then
+# replaces the "store" branch the app reads; until then the app keeps getting the last signed store.
 name: build-store
 
 on:
@@ -72,16 +72,20 @@ jobs:
           name: store
           path: dist
 
-      - name: Publish to the store branch
+      # The build waits in "store-next": the app reads only "store", which Sign-Catalog.ps1 replaces with this build
+      # once its catalog is signed. "store" never holds an unsigned catalog (a new device would get no mods at all).
+      - name: Publish to the store-next branch
         if: github.event_name != 'pull_request'
         shell: bash
         run: |
           cd dist
           cp ../README.md ../LICENSE ../NOTICE.md .
-          git init -q -b store
+          git init -q -b store-next
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The signature of the previous catalog no longer matches: the app keeps its saved copy until it's signed again
           git add -A
           git commit -qm "Store built from ${GITHUB_SHA::7}"
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" store
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" store-next
+          echo "::warning title=Store waiting for its signature::The app still gets the previous store. Run scripts\\Sign-Catalog.ps1 -SigningKey <key> on the publisher's computer."
+          echo "### Waiting for the signature" >> "$GITHUB_STEP_SUMMARY"
+          echo "This build is in \`store-next\`. The app still gets the previous signed store until you run \`scripts\\Sign-Catalog.ps1 -SigningKey <key>\`." >> "$GITHUB_STEP_SUMMARY"

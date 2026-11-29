@@ -1,6 +1,7 @@
-# Signs the store's catalog.json with the Shihab publisher key, on the publisher's computer (the key never leaves it).
-# Checks every file the catalog names against its SHA-256 first, then commits catalog.json.sig to the store branch.
-# Usage (from this repository, the "store" branch checked out next to it or fetched here):
+# Publishes the store: signs the catalog.json of the build waiting in the "store-next" branch (made by CI) with the
+# Shihab publisher key, on the publisher's computer (the key never leaves it), then makes that signed build the
+# "store" branch the app reads. Checks every file the catalog names against its SHA-256 first.
+# Usage (from this repository):
 #   powershell -ExecutionPolicy Bypass -File scripts\Sign-Catalog.ps1 -SigningKey D:\CodeLab\ShihabStudio\keys\shihab-update-signing.pem
 param(
     [Parameter(Mandatory)][string]$SigningKey,
@@ -13,9 +14,21 @@ if (-not (Test-Path $SigningKey)) { throw "Signing key not found: $SigningKey" }
 $root = Split-Path $PSScriptRoot -Parent
 $work = Join-Path $root ".store"
 if (Test-Path $work) { git -C $root worktree remove --force $work }
-git -C $root fetch origin store
+git -C $root fetch origin store main
+if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }
+git -C $root fetch origin store-next
+if ($LASTEXITCODE -ne 0) { throw "No store-next branch: the store is built by CI on a push to main" }
+# "store" is "store-next" plus its signature once published: nothing new to sign
+git -C $root merge-base --is-ancestor origin/store-next origin/store
+if ($LASTEXITCODE -eq 0) { Write-Host "The store is already the latest build, signed. Nothing to do."; exit 0 }
+$published = (git -C $root rev-parse origin/store).Trim()
+# The commit needs an author: where git has none set, the author of the latest change to the mods
+if (-not (git -C $root config user.email)) {
+    $env:GIT_AUTHOR_NAME = $env:GIT_COMMITTER_NAME = (git -C $root log -1 --format=%an origin/main).Trim()
+    $env:GIT_AUTHOR_EMAIL = $env:GIT_COMMITTER_EMAIL = (git -C $root log -1 --format=%ae origin/main).Trim()
+}
 # Byte for byte, as hashed in the catalog: no line ending conversion even where core.autocrlf is on
-git -C $root -c core.autocrlf=false worktree add $work origin/store --detach
+git -C $root -c core.autocrlf=false worktree add $work origin/store-next --detach
 try {
     $catalog = Get-Content (Join-Path $work "catalog.json") -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($catalog.format -ne 1) { throw "Unexpected catalog format $($catalog.format)" }
@@ -33,7 +46,8 @@ try {
     git -C $work add catalog.json.sig
     git -C $work commit -m "Sign catalog.json"
     if ($LASTEXITCODE -ne 0) { throw "git commit failed" }
-    git -C $work push origin HEAD:store
+    # Replaces the published store only if it is still the one fetched above
+    git -C $work push "--force-with-lease=store:$published" origin HEAD:store
     if ($LASTEXITCODE -ne 0) { throw "git push failed" }
     Write-Host "Signed and published."
 }
