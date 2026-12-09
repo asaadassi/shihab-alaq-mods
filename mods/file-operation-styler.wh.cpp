@@ -4,7 +4,7 @@
 // @name:ar         تنسيق نافذة النسخ والنقل
 // @description     Portable custom presentation for native Explorer file operations with a skin-safe unified presentation.
 // @description:ar  شكل أحدث وأوضح لنافذة تقدّم النسخ والنقل والحذف في المستكشف، مع سمات وألوان تختارها.
-// @version         1.2.0-shihab.7
+// @version         1.2.0-shihab.8
 // @author          digART
 // @github          https://github.com/digart11
 // @license         GPL-3.0
@@ -25,6 +25,8 @@
 //   so the window is no longer always Blue Dark and its colours can change.
 //   The current-file bar no longer stays empty when a new operation reuses a
 //   finished one's address, and old operation records no longer pile up.
+// 1.2.0-shihab.8: with the glass theme, the host repaints only the info-panel
+//   region when possible, instead of invalidating the whole window.
 
 // ==WindhawkModReadme==
 /*
@@ -8739,9 +8741,34 @@ namespace
             IsWindow(hostWindow) &&
             !hostIconic)
         {
+            RECT hostInvalidate{};
+            bool haveHostRegion = false;
+
+            if (infoWindow && IsWindow(infoWindow) &&
+                GetClientRect(infoWindow, &hostInvalidate))
+            {
+                POINT corners[2] = {
+                    {hostInvalidate.left, hostInvalidate.top},
+                    {hostInvalidate.right, hostInvalidate.bottom},
+                };
+
+                if (MapWindowPoints(
+                        infoWindow,
+                        hostWindow,
+                        corners,
+                        2))
+                {
+                    hostInvalidate.left = corners[0].x;
+                    hostInvalidate.top = corners[0].y;
+                    hostInvalidate.right = corners[1].x;
+                    hostInvalidate.bottom = corners[1].y;
+                    haveHostRegion = true;
+                }
+            }
+
             InvalidateRect(
                 hostWindow,
-                nullptr,
+                haveHostRegion ? &hostInvalidate : nullptr,
                 FALSE);
         }
     }

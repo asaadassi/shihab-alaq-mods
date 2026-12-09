@@ -4,12 +4,12 @@
 // @name:ar         أحجام ملفات أوضح في المستكشف
 // @description     Enhances file size display in Explorer details with folder sizes, human-readable units (MB/GB), and optional IEC notation (KiB/MiB)
 // @description:ar  يعرض أحجام المجلدات في عرض التفاصيل، وبوحدات مقروءة مثل MB وGB، مع خيار وحدات مثل KiB وMiB
-// @version         1.6-shihab.5
+// @version         1.6-shihab.6
 // @author          m417z
 // @github          https://github.com/m417z
 // @twitter         https://twitter.com/m417z
 // @homepage        https://m417z.com/
-// @include         *
+// @include         explorer.exe
 // @exclude         conhost.exe
 // @exclude         Plex*.exe
 // @exclude         backgroundTaskHost.exe
@@ -27,6 +27,7 @@
 // ==/WindhawkMod==
 
 // Adapted for Shihab Alaq (1.6-shihab.1), safety changes only:
+// - Injection is limited to explorer.exe; the mod targets Explorer details only.
 // - Not injected into ShihabAlaqEngine.exe and ShihabAlaq.exe either.
 // - Everything IPC pipe: every wait has a time limit instead of waiting
 //   forever, and a pending read or write is cancelled and finished before
@@ -47,6 +48,7 @@
 // 1.6-shihab.5: folder sizes calculated while holding Shift are remembered for
 // a few minutes, so sorting by size later (without Shift) still mixes those
 // folders with files by their real size instead of putting them apart.
+// 1.6-shihab.6: @include narrowed from * to explorer.exe (same intent as excludes).
 
 // Source code is published under The GNU General Public License v3.0.
 //

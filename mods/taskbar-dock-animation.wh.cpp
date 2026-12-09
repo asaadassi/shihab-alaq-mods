@@ -15,7 +15,7 @@
 // @description:it-IT Anima le icone della barra delle applicazioni al passaggio del mouse, come su macOS
 // @name:ar           حركة أيقونات شريط المهام
 // @description:ar    تكبر أيقونات شريط المهام حين يمر عليها المؤشر، كما في ماك
-// @version           1.9.2-shihab.4
+// @version           1.9.2-shihab.5
 // @author            Ph0en1x-dev
 // @github            https://github.com/Ph0en1x-dev
 // @include           explorer.exe
@@ -40,6 +40,9 @@
 // - The full visual tree search when no icons are found runs at most four
 //   times a second, not every frame.
 // - Settings are reloaded on the taskbar's UI thread.
+// - When bounce is disabled, the render loop unsubscribes after hover settles
+//   (full intensity and wave transforms within epsilon); PointerMoved
+//   subscribes again. Bounce stays on a continuous loop so delay/wave still run.
 
 // ==WindhawkModReadme==
 /*
@@ -409,7 +412,7 @@ std::map<void*, DockAnimationContext> g_contexts;
 
 // Prototypes
 void LoadSettings();
-void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, double dtSec);
+bool ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, double dtSec);
 void InitializeAnimationHooks(void* pThis, FrameworkElement const& taskbarFrame);
 void OnTaskbarPointerMoved(void* pThis_key, Input::PointerRoutedEventArgs const& args);
 void OnTaskbarPointerExited(void* pThis_key);
@@ -466,7 +469,8 @@ double CalculateScale(double distance, double radius, double maxScale) {
     return (maxScale - 1.0) * factor + 1.0;
 }
 
-void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, double dtSec) {
+bool ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, double dtSec) {
+    constexpr double kSettleEpsilon = 0.001;
     const double spacingFactor = g_settings.spacingFactor;
     std::vector<double> scales(ctx.icons.size());
     std::vector<double> extraWidths(ctx.icons.size());
@@ -474,7 +478,7 @@ void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, 
     size_t closestIconIndex = (size_t)-1;
     double minDistance = g_settings.effectRadius + 1.0;
     auto taskbarFrame = ctx.taskbarFrame.get();
-    if (!taskbarFrame) return;
+    if (!taskbarFrame) return true;
     for (size_t i = 0; i < ctx.icons.size(); i++) {
         auto element = ctx.icons[i].element.get();
         if (!element) continue;
@@ -525,6 +529,8 @@ void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, 
     }
     alpha = std::clamp(alpha, 0.0, 1.0);
 
+    const bool instantWave = (g_settings.lerpSpeed == 0.0);
+    bool settled = true;
 
     double cumulativeShift = 0.0;
 
@@ -554,6 +560,13 @@ void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, 
             ctx.icons[i].state.waveTranslateX = targetTranslateX;
         }
 
+        if (!instantWave) {
+            if (std::abs(ctx.icons[i].state.waveScale - targetScale) >= kSettleEpsilon ||
+                std::abs(ctx.icons[i].state.waveTranslateX - targetTranslateX) >= kSettleEpsilon) {
+                settled = false;
+            }
+        }
+
         waveScale.ScaleX(ctx.icons[i].state.waveScale);
         waveScale.ScaleY(ctx.icons[i].state.waveScale);
         waveTranslate.X(ctx.icons[i].state.waveTranslateX);
@@ -573,6 +586,8 @@ void ApplyAnimation(double mouseX, DockAnimationContext& ctx, double intensity, 
             bounceTranslate.Y(0.0);
         }
     }
+
+    return settled;
 }
 
 void ResetAllIconScales(std::vector<TaskbarIconInfo>& icons) {
@@ -1280,10 +1295,6 @@ void OnCompositionTargetRendering(winrt::Windows::Foundation::IInspectable const
                         }
 
                         ctx.lastSig = sig;
-
-                        double mx = g_lastMouseX.load();
-                        if (mx == -1.0) mx = 0.0;
-                        ApplyAnimation(mx, ctx, currentIntensity, dtSec);
                     }
                 }
             }
@@ -1318,7 +1329,17 @@ void OnCompositionTargetRendering(winrt::Windows::Foundation::IInspectable const
         double mouseX = g_lastMouseX.load();
         if (mouseX == -1.0) mouseX = 0.0;
 
-        ApplyAnimation(mouseX, ctx, currentIntensity, dtSec);
+        bool settled = ApplyAnimation(mouseX, ctx, currentIntensity, dtSec);
+
+        // Pause only when bounce is off: otherwise the loop must keep running
+        // after settle so bounceDelay can elapse and the bounce wave can play.
+        if (g_isMouseInside && currentIntensity >= 1.0 && settled &&
+            g_settings.disableBounce) {
+            if (g_isRenderingHooked.exchange(false)) {
+                Media::CompositionTarget::Rendering(g_renderingToken);
+                Wh_Log(L"DockAnimation: Paused render loop (hover settled).");
+            }
+        }
     } catch (...) {
         if (g_isRenderingHooked.exchange(false)) {
             Media::CompositionTarget::Rendering(g_renderingToken);
