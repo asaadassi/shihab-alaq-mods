@@ -4,7 +4,7 @@
 // @name:ar         ثيمات شريط المهام
 // @description     Customize the taskbar with themes contributed by others or create your own
 // @description:ar  غيّر شكل شريط المهام بثيمات جاهزة صمّمها آخرون أو بتصميمك الخاص
-// @version         1.10-shihab.5
+// @version         1.10-shihab.6
 // @author          m417z
 // @github          https://github.com/m417z
 // @twitter         https://twitter.com/m417z
@@ -3707,6 +3707,10 @@ const Theme g_themeWindowGlass = {{
     L"TaskbarFrameMaxWidth=1895",
 }};
 
+// Shihab Alaq: WindowGlass Split with TrayInFrame (Win 24H2+) so the dock
+// stays cropped around Start/Search/apps instead of stretching full-width or
+// floating as a second bar above the real taskbar. Half-circle ends follow
+// ActualHeight so short bars (e.g. 42px) are not pointed ovals.
 const Theme g_themeWindowGlass_variant_Split = {{
     ThemeTargetStyles{L"Taskbar.TaskbarFrame > Grid#RootGrid@DockingStates", {
         L"Tag=horizontal",
@@ -3715,20 +3719,24 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"Tag=>taskbarDock"}},
     ThemeTargetStyles{L"Taskbar.TaskbarFrame", {
         L"Grid.Column=1",
-        L"MaxWidth={{containerGridWidth>0?min($TaskbarFrameMaxWidth,containerGridWidth):$TaskbarFrameMaxWidth}}",
+        L"MaxWidth={{$TrayInFrame?skip():containerGridWidth>0?min($TaskbarFrameMaxWidth,containerGridWidth):$TaskbarFrameMaxWidth}}",
+        L"HorizontalAlignment={{$TrayInFrame?`Left`:skip()}}",
+        L"MinWidth={{$TrayInFrame?$DockOffset+20+WGRepeaterWidth-TrayInFrameWidth-3:skip()}}",
         L"Width={{taskbarDock==`vertical`?skip():`Auto`}}",
-        L"MinWidth:=100"}},
+        L"Transitions:=<TransitionCollection><RepositionThemeTransition IsStaggeringEnabled=\"False\"/></TransitionCollection>"}},
     ThemeTargetStyles{L"Taskbar.TaskbarFrame > Grid#RootGrid", {
-        L"Margin=10,2,3,2",
-        L"BorderThickness=$BorderThickness",
-        // Shihab Alaq: the outer ends are half circles at any taskbar height.
-        // A fixed 25 is more than half of a 36px bar, which drew a stretched,
-        // pointed oval end.
+        L"Margin={{$TrayInFrame?0:10}},2,{{$TrayInFrame?0:3}},2",
+        L"BorderThickness={{$TrayInFrame?0:`$BorderThickness`}}",
         L"ActualHeight=>splitFrameHeight",
-        L"CornerRadius={{splitFrameHeight == `` ? 18 : splitFrameHeight / 2}},5,5,{{splitFrameHeight == `` ? 18 : splitFrameHeight / 2}}",
-        L"Background:=$Background",
-        // Shihab Alaq: room before the first icon and after the last one.
-        L"Padding=15,0,15,0"}},
+        L"CornerRadius={{$TrayInFrame?0:splitFrameHeight==``?18:splitFrameHeight/2}},{{$TrayInFrame?0:5}},{{$TrayInFrame?0:5}},{{$TrayInFrame?0:splitFrameHeight==``?18:splitFrameHeight/2}}",
+        L"Background:={{$TrayInFrame?skip():`$Background`}}",
+        L"Padding={{$TrayInFrame?0:`15,0,15,0`}}"}},
+    ThemeTargetStyles{L"Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid", {
+        L"Background:={{$TrayInFrame?`$Background`:skip()}}",
+        L"BorderThickness={{$TrayInFrame?`$BorderThickness`:skip()}}",
+        L"ActualHeight=>splitBgHeight",
+        L"CornerRadius={{$TrayInFrame?splitBgHeight==``?18:splitBgHeight/2:skip()}},{{$TrayInFrame?5:skip()}},{{$TrayInFrame?5:skip()}},{{$TrayInFrame?splitBgHeight==``?18:splitBgHeight/2:skip()}}",
+        L"Margin={{$TrayInFrame?10+$DockOffset:skip()}},0,{{$TrayInFrame?max(TrayInFrameWidth+3-20-$DockOffset,0):skip()}},0"}},
     ThemeTargetStyles{L"Taskbar.TaskbarBackground#BackgroundControl > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Shapes.Rectangle#BackgroundFill", {
         L"Visibility=Collapsed"}},
     ThemeTargetStyles{L"Taskbar.TaskbarBackground#BackgroundControl > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Shapes.Rectangle#BackgroundStroke", {
@@ -3787,14 +3795,14 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"RenderTransform:=<TranslateTransform X=\"0\" Y=\"-9\" />",
         L"FontSize=11",
         L"FontFamily=vivo Sans EN VF"}},
-    ThemeTargetStyles{L"TextBlock#InnerTextBlock[Text=\uE971]", {
+    ThemeTargetStyles{L"TextBlock#InnerTextBlock[Text=\uE971], TextBlock#InnerTextBlock[Text=\uE972]", {
         L"Text=\uED14"}},
     ThemeTargetStyles{L"Windows.UI.Xaml.Controls.Grid#ConfirmatorMainGrid", {
         L"CornerRadius=22",
         L"BorderThickness=$BorderThickness",
         L"BorderBrush:=$BorderBrush",
         L"Background:=$Background"}},
-    ThemeTargetStyles{L"TextBlock#SearchBoxTextBlock", {
+    ThemeTargetStyles{L"TextBlock#SearchBoxTextBlock, ComposerTaskbarUX.SystemComposerEntryButton > * > TextBlock#PlaceholderTextBlock", {
         L"Text=Search",
         L"FontSize=10",
         L"FontFamily=vivo Sans EN VF"}},
@@ -3822,7 +3830,7 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"HorizontalAlignment=1"}},
     ThemeTargetStyles{L"Windows.UI.Xaml.Controls.Border#BackgroundDimmingLayer", {
         L"Background:=Transparent"}},
-    ThemeTargetStyles{L"Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Controls.Border#BackgroundElement, Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Windows.UI.Xaml.Controls.Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Controls.Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Windows.UI.Xaml.Controls.Border#BackgroundElement", {
+    ThemeTargetStyles{L"Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Controls.Border#BackgroundElement, Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel > Windows.UI.Xaml.Controls.Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Windows.UI.Xaml.Controls.Grid > Windows.UI.Xaml.Controls.Border#BackgroundElement, SearchUx.SearchUI.SearchButtonRootGrid#SearchBoxButtonRootPanel > Windows.UI.Xaml.Controls.Border#BackgroundElement, ComposerTaskbarUX.SystemComposerEntryButton > Grid > * > Grid#RootPanel > Border#BackgroundElement", {
         L"CornerRadius=10"}},
     ThemeTargetStyles{L"Taskbar.TaskListButton#TaskListButton", {
         L"CornerRadius=10"}},
@@ -3844,8 +3852,10 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"BorderThickness=$ElementBorderThickness",
         L"MaxWidth:=100",
         L"Width=Auto"}},
-    ThemeTargetStyles{L"Taskbar.TaskbarExtensionElement", {
-        L"RenderTransform:=<TranslateTransform X=\"0\" Y=\"0\" />"}},
+    ThemeTargetStyles{L"ComposerTaskbarUX.SystemComposerEntryButton > Grid#ContainerGrid > Grid#PillWidthDriver > Border#PillChrome", {
+        L"BorderBrush:=$ElementBorderBrush",
+        L"CornerRadius=$ElementCornerRadius",
+        L"BorderThickness=$ElementBorderThickness"}},
     ThemeTargetStyles{L"Taskbar.TaskListButtonPanel#ExperienceToggleButtonRootPanel", {
         L"RenderTransform:=<TranslateTransform X=\"0\" Y=\"0\" />"}},
     ThemeTargetStyles{L"Windows.UI.Xaml.Controls.ToolTip > Windows.UI.Xaml.Controls.ContentPresenter#LayoutRoot", {
@@ -3853,7 +3863,7 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"BorderBrush:=$BorderBrush",
         L"BorderThickness:=$BorderThickness",
         L"CornerRadius=12"}},
-    ThemeTargetStyles{L"SearchUx.SearchUI.SearchButtonControl", {
+    ThemeTargetStyles{L"SearchUx.SearchUI.SearchButtonControl, ComposerTaskbarUX.SystemComposerEntryButton", {
         L"MaxWidth:=300",
         L"MinWidth:=10",
         L"Width=Auto",
@@ -3883,7 +3893,18 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"BorderThickness=$BorderThickness",
         L"CornerRadius=$CornerRadius"}},
     ThemeTargetStyles{L":root > ScrollViewer > ScrollContentPresenter > Border > Grid", {
-        L"ColumnDefinitions:=<ColumnDefinitionCollection><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></ColumnDefinitionCollection>",
+        L"ColumnDefinitions:=<ColumnDefinitionCollection><ColumnDefinition Width=\"*\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"Auto\"/><ColumnDefinition Width=\"*\"/></ColumnDefinitionCollection>"}},
+    ThemeTargetStyles{L"Taskbar.TaskbarExtensionElement > ContentPresenter > SystemTray.SystemTrayFrame", {
+        L"ActualWidth=>TrayInFrameWidth",
+        L"Margin={{$TrayInFrame?`3,-2,0,-2`:skip()}}"}},
+    ThemeTargetStyles{L"Taskbar.TaskbarFrame > Grid#RootGrid > Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater", {
+        L"Margin={{$TrayInFrame?`0,-2,0,-2`:skip()}}",
+        L"HorizontalAlignment={{$TrayInFrame?`Left`:skip()}}",
+        L"MaxWidth={{$TrayInFrame?min($TaskbarFrameMaxWidth+TrayInFrameWidth,containerGridWidth)-20:skip()}}",
+        L"ActualWidth=>WGRepeaterWidth"}},
+    ThemeTargetStyles{L"Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.ExperienceToggleButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskListButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.AugmentedEntryPointButton, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.TaskbarExtensionElement, Microsoft.UI.Xaml.Controls.ItemsRepeater#TaskbarFrameRepeater > Taskbar.OverflowToggleButton", {
+        L"Margin={{$TrayInFrame?20+$DockOffset:skip()}},2,{{$TrayInFrame?-(20+$DockOffset):skip()}},2"}},
+    ThemeTargetStyles{L":root > ScrollViewer > ScrollContentPresenter > Border", {
         L"ActualWidth=>containerGridWidth"}},
 }, {
     L"Translucent=<WindhawkBlur BlurAmount=\"15\" TintColor=\"#10808080\"/>",
@@ -3906,6 +3927,9 @@ const Theme g_themeWindowGlass_variant_Split = {{
     L"TrayPadding=2,4,2,4",
     L"Height=70",
     L"TaskbarFrameMaxWidth=1895",
+    // Builds where the tray is an item of the taskbar frame (24H2+).
+    L"TrayInFrame=(TrayInFrameWidth==``?0:taskbarDock!=`vertical`)",
+    L"DockOffset=max((containerGridWidth-20-WGRepeaterWidth)/2,0)",
 }};
 
 const Theme g_themeWindowGlass_variant_FullLength = {{
