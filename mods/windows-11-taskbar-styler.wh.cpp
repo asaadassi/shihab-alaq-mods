@@ -4,7 +4,7 @@
 // @name:ar         ثيمات شريط المهام
 // @description     Customize the taskbar with themes contributed by others or create your own
 // @description:ar  غيّر شكل شريط المهام بثيمات جاهزة صمّمها آخرون أو بتصميمك الخاص
-// @version         1.10-shihab.6
+// @version         1.10-shihab.8
 // @author          m417z
 // @github          https://github.com/m417z
 // @twitter         https://twitter.com/m417z
@@ -30,6 +30,11 @@
 //   isn't kept.
 // - Unloading no longer waits for the user to answer a restart prompt which was
 //   just being opened.
+// - XAML composition diagnostics stay disabled for the whole TAP lifetime, not
+//   only on the Advise worker thread, and unloading waits until Advise returns
+//   so it can't overlap a live visual-tree walk.
+// - WindowGlass Split keeps the tray bar on the same top and bottom as the
+//   app bar when the tray sits inside the taskbar frame.
 
 // Source code is published under The GNU General Public License v3.0.
 //
@@ -3750,7 +3755,10 @@ const Theme g_themeWindowGlass_variant_Split = {{
         L"Padding=2,0,5,0",
         L"MaxWidth:=200"}},
     ThemeTargetStyles{L"StackPanel#SystemTrayFrameGrid, Grid#SystemTrayFrameGrid", {
-        L"Margin=0,2,3,2",
+        // The tray bar is clipped by the taskbar edge, so equal vertical
+        // margins do not move its top and bottom together. These values put
+        // the tray bar on the same top and bottom as the app bar.
+        L"Margin={{$TrayInFrame?`0,8,3,3`:`0,2,3,2`}}",
         L"Background:=$Background",
         L"BorderBrush:=$BorderBrush",
         L"BorderThickness=$BorderThickness",
@@ -11098,9 +11106,12 @@ HMODULE GetCurrentModuleHandle() {
 // unrelated code path, so the composition diagnostics are kept from being
 // created at all: XamlDiagnostics::CreateCompVisualDiag skips them when the
 // HKLM\Software\Microsoft\XAML\Debug\DisableCompositionDiag value is 1.
-// Windows.UI.Xaml.dll reads and caches the value once, from within
-// AdviseVisualTreeChange, so answering that single read is enough.
-thread_local bool g_reportCompositionDiagAsDisabled;
+// Windows.UI.Xaml.dll reads and caches the value once. That read can happen on
+// the TAP thread or on the shell UI thread, and it can happen from
+// InitializeXamlDiagnosticsEx before AdviseVisualTreeChange, so the answer has
+// to be visible to every thread for the whole TAP lifetime.
+std::atomic<bool> g_reportCompositionDiagAsDisabled{false};
+HANDLE g_adviseVisualTreeChangeThread;
 
 ////////////////////////////////////////////////////////////////////////////////
 // clang-format off
@@ -11219,15 +11230,17 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
 
     // Calling AdviseVisualTreeChange from the current thread causes the app to
     // hang in Advising::RunOnUIThread sometimes. Creating a new thread and
-    // calling it from there fixes it.
+    // calling it from there fixes it. The shell UI thread must keep pumping
+    // while that worker waits, so this constructor never joins the worker.
+    g_reportCompositionDiagAsDisabled.store(true);
+    AddRef();
     HANDLE thread = CreateThread(
         nullptr, 0,
         [](LPVOID lpParam) -> DWORD {
             auto watcher = reinterpret_cast<VisualTreeWatcher*>(lpParam);
             auto service = watcher->m_XamlDiagnostics.as<IVisualTreeService3>();
-            g_reportCompositionDiagAsDisabled = true;
+            g_reportCompositionDiagAsDisabled.store(true);
             HRESULT hr = service->AdviseVisualTreeChange(watcher);
-            g_reportCompositionDiagAsDisabled = false;
             watcher->Release();
             if (FAILED(hr)) {
                 Wh_Log(L"AdviseVisualTreeChange failed with error %08X", hr);
@@ -11237,9 +11250,41 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site) :
         },
         this, 0, nullptr);
     if (thread) {
-        AddRef();
-        CloseHandle(thread);
+        if (g_adviseVisualTreeChangeThread) {
+            CloseHandle(g_adviseVisualTreeChangeThread);
+        }
+        g_adviseVisualTreeChangeThread = thread;
+    } else {
+        Release();
     }
+}
+
+HWND GetTaskbarUiWnd();
+
+static bool IsTaskbarUiThread() {
+    HWND hTaskbarUiWnd = GetTaskbarUiWnd();
+    if (!hTaskbarUiWnd) {
+        return false;
+    }
+
+    DWORD pid = 0;
+    DWORD tid = GetWindowThreadProcessId(hTaskbarUiWnd, &pid);
+    return tid && tid == GetCurrentThreadId() && pid == GetCurrentProcessId();
+}
+
+static void WaitForAdviseVisualTreeChange() {
+    HANDLE thread = g_adviseVisualTreeChangeThread;
+    if (!thread) {
+        return;
+    }
+
+    // Advise marshals work onto the taskbar UI thread. Waiting on that thread
+    // would deadlock; the engine unload thread can wait.
+    if (IsTaskbarUiThread()) {
+        return;
+    }
+
+    WaitForSingleObject(thread, 15000);
 }
 
 VisualTreeWatcher::~VisualTreeWatcher()
@@ -11250,6 +11295,7 @@ VisualTreeWatcher::~VisualTreeWatcher()
 void VisualTreeWatcher::UnadviseVisualTreeChange()
 {
     Wh_Log(L"UnadviseVisualTreeChange VisualTreeWatcher");
+    WaitForAdviseVisualTreeChange();
     HRESULT hr = m_XamlDiagnostics.as<IVisualTreeService3>()->UnadviseVisualTreeChange(this);
     if (FAILED(hr)) {
         Wh_Log(L"UnadviseVisualTreeChange failed with error %08X", hr);
@@ -11569,6 +11615,7 @@ HRESULT InjectWindhawkTAP() noexcept
     // Reference:
     // https://github.com/microsoft/microsoft-ui-xaml/blob/d74a0332cf0d5e58f12eddce1070fa7a79b4c2db/src/dxaml/xcp/dxaml/lib/DXamlCore.cpp#L2782
     g_inInjectWindhawkTAP = true;
+    g_reportCompositionDiagAsDisabled.store(true);
 
     HRESULT hr;
     for (int i = 0; i < 10000; i++)
@@ -11584,6 +11631,10 @@ HRESULT InjectWindhawkTAP() noexcept
     }
 
     g_inInjectWindhawkTAP = false;
+
+    if (FAILED(hr)) {
+        g_reportCompositionDiagAsDisabled.store(false);
+    }
 
     return hr;
 }
@@ -20229,6 +20280,15 @@ void UninitializeSettingsAndTap() {
         g_visualTreeWatcher = nullptr;
     }
 
+    if (g_adviseVisualTreeChangeThread) {
+        if (!IsTaskbarUiThread()) {
+            WaitForSingleObject(g_adviseVisualTreeChangeThread, 15000);
+        }
+        CloseHandle(g_adviseVisualTreeChangeThread);
+        g_adviseVisualTreeChangeThread = nullptr;
+    }
+
+    g_reportCompositionDiagAsDisabled.store(false);
     g_initialized = false;
 }
 
@@ -20584,7 +20644,7 @@ LSTATUS WINAPI RegOpenKeyExW_Hook(HKEY hKey,
                                   PHKEY phkResult) {
     LSTATUS result = RegOpenKeyExW_Original(hKey, lpSubKey, ulOptions,
                                             samDesired, phkResult);
-    if (result == ERROR_SUCCESS || !g_reportCompositionDiagAsDisabled ||
+    if (result == ERROR_SUCCESS || !g_reportCompositionDiagAsDisabled.load() ||
         hKey != HKEY_LOCAL_MACHINE || !lpSubKey ||
         _wcsicmp(lpSubKey, L"Software\\Microsoft\\XAML\\Debug") != 0) {
         return result;
@@ -20605,7 +20665,7 @@ LSTATUS WINAPI RegQueryValueExW_Hook(HKEY hKey,
                                      LPDWORD lpType,
                                      LPBYTE lpData,
                                      LPDWORD lpcbData) {
-    if (!g_reportCompositionDiagAsDisabled || !lpValueName ||
+    if (!g_reportCompositionDiagAsDisabled.load() || !lpValueName ||
         _wcsicmp(lpValueName, L"DisableCompositionDiag") != 0) {
         return RegQueryValueExW_Original(hKey, lpValueName, lpReserved, lpType,
                                          lpData, lpcbData);

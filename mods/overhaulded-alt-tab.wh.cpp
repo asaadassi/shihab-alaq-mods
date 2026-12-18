@@ -4,7 +4,7 @@
 // @name:ar         مبدّل نوافذ حديث
 // @description     Replaces the boring Windows Alt+Tab with a modern and elegant window switcher.
 // @description:ar  يستبدل قائمة Alt+Tab بمبدّل نوافذ حديث وأنيق فيه معاينة لكل نافذة.
-// @version         1.3.0-shihab.6
+// @version         1.3.0-shihab.7
 // @author          IMiloDev
 // @github          https://github.com/IMiloDev
 // @homepage        https://github.com/IMiloDev/OverhauldedWin
@@ -24,6 +24,8 @@
 //   the screen, then the switcher hides. Before, the switcher hid first:
 //   Windows showed the previous window for a moment, and a busy target could
 //   be refused the foreground and stay behind it.
+// - Each open window gets its own card. Grouping by process hid every extra
+//   window of the same program, so three Cursor windows appeared as one.
 
 // ==WindhawkModReadme==
 /*
@@ -890,6 +892,7 @@ struct AppGroup
 {
     DWORD processId;
     std::wstring appName;
+    std::wstring windowTitle;
     std::wstring processPath;
     std::vector<HWND> windows;
     HWND representativeWindow;
@@ -1853,11 +1856,11 @@ static WindowClassification ClassifyApplicationWindow(
     return WindowClassification::Unknown;
 }
 
-static int FindAppGroup(DWORD processId)
+static int FindWindowGroup(HWND hwnd)
 {
     for (size_t i = 0; i < g_groups.size(); ++i)
     {
-        if (g_groups[i].processId == processId)
+        if (g_groups[i].representativeWindow == hwnd)
             return static_cast<int>(i);
     }
     return -1;
@@ -2158,62 +2161,21 @@ static void RefreshWindowList()
         if (!IsRealUserApplicationWindow(item.hwnd, nullptr, nullptr, nullptr))
             continue;
 
-        int groupIndex = FindAppGroup(item.processId);
-        if (groupIndex < 0)
-        {
-            AppGroup group = {};
-            group.processId = item.processId;
-            group.processPath = item.processPath;
-            group.appName = item.appName;
-            group.representativeWindow = item.hwnd;
-            group.icon = GetApplicationIcon(item.hwnd, item.processPath, &group.ownIcon);
-            group.iconBitmap = nullptr;
-            group.windows.push_back(item.hwnd);
-            g_groups.push_back(group);
-        }
-        else
-        {
-            AppGroup& group = g_groups[groupIndex];
-            bool duplicate = false;
-            for (size_t j = 0; j < group.windows.size(); ++j)
-            {
-                if (group.windows[j] == item.hwnd)
-                {
-                    duplicate = true;
-                    break;
-                }
-            }
-            if (!duplicate)
-                group.windows.push_back(item.hwnd);
+        if (FindWindowGroup(item.hwnd) >= 0)
+            continue;
 
-            if (item.lastActivated > 0)
-            {
-                UserWindowInfo current = {};
-                for (size_t j = 0; j < g_userWindows.size(); ++j)
-                {
-                    if (g_userWindows[j].hwnd == group.representativeWindow)
-                    {
-                        current = g_userWindows[j];
-                        break;
-                    }
-                }
-                if (item.lastActivated > current.lastActivated)
-                {
-                    if (group.iconBitmap)
-                    {
-                        group.iconBitmap->Release();
-                        group.iconBitmap = nullptr;
-                    }
-                    if (group.ownIcon && group.icon)
-                    {
-                        DestroyIcon(group.icon);
-                        group.icon = nullptr;
-                    }
-                    group.representativeWindow = item.hwnd;
-                    group.icon = GetApplicationIcon(item.hwnd, item.processPath, &group.ownIcon);
-                }
-            }
-        }
+        AppGroup group = {};
+        group.processId = item.processId;
+        group.processPath = item.processPath;
+        group.appName = item.appName;
+        group.representativeWindow = item.hwnd;
+        wchar_t title[512] = {};
+        GetWindowTextW(item.hwnd, title, ARRAYSIZE(title) - 1);
+        group.windowTitle = title[0] ? title : item.appName;
+        group.icon = GetApplicationIcon(item.hwnd, item.processPath, &group.ownIcon);
+        group.iconBitmap = nullptr;
+        group.windows.push_back(item.hwnd);
+        g_groups.push_back(group);
     }
 
     for (size_t i = 0; i < g_groups.size(); ++i)
@@ -2276,7 +2238,7 @@ static void RefreshWindowList()
 
 static const std::wstring& MakeSlotText(const AppGroup& group)
 {
-    return group.appName;
+    return group.windowTitle.empty() ? group.appName : group.windowTitle;
 }
 
 static const std::wstring& MakeSlotDisplayText(const AppGroup& group)
@@ -6436,7 +6398,9 @@ static void ConfirmSelection()
     if (g_selected >= 0 && g_selected < static_cast<int>(g_groups.size()))
     {
         AppGroup& group = g_groups[g_selected];
-        target = GetNextGroupWindow(group);
+        target = group.representativeWindow;
+        if (!target || !IsWindow(target))
+            target = GetNextGroupWindow(group);
     }
 
     if (target && target == g_selectorOriginWindow)

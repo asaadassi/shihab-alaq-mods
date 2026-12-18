@@ -4,7 +4,7 @@
 // @name:ar         تنسيق نافذة النسخ والنقل
 // @description     Portable custom presentation for native Explorer file operations with a skin-safe unified presentation.
 // @description:ar  شكل أحدث وأوضح لنافذة تقدّم النسخ والنقل والحذف في المستكشف، مع سمات وألوان تختارها.
-// @version         1.2.0-shihab.8
+// @version         1.2.0-shihab.9
 // @author          digART
 // @github          https://github.com/digart11
 // @license         GPL-3.0
@@ -27,6 +27,10 @@
 //   finished one's address, and old operation records no longer pile up.
 // 1.2.0-shihab.8: with the glass theme, the host repaints only the info-panel
 //   region when possible, instead of invalidating the whole window.
+// 1.2.0-shihab.9: Explorer startup no longer waits for shell symbols, GDI+,
+//   or the skin hooks. Those load on a worker thread after Wh_ModInit returns.
+//   Settings changes apply to the next file-operation window without reloading
+//   the whole mod.
 
 // ==WindhawkModReadme==
 /*
@@ -92,6 +96,8 @@ The Frosted Glass theme supports both Windows Acrylic and Custom Blur, including
 File Operation Styler changes the appearance of the normal Windows file operation window only. Windows continues to handle the actual copy, move, delete, conflicts, errors, pause, resume, and cancel operations.
 
 Settings changes apply to new file-operation windows; operations already in progress may use the native Windows presentation until they complete.
+
+The new look is prepared just after Explorer starts, so the first copy window that opens in those first moments can still use the native Windows presentation.
 
 File Operation Styler has been tested on Windows 11 24H2 x64. It relies on private Explorer and Shell presentation interfaces, so other Windows builds can use different symbols or layouts. Unsupported presentations are designed to fall back to the native Windows UI.
 
@@ -12625,6 +12631,83 @@ namespace
         return true;
     }
 
+    HANDLE g_deferredInitThread = nullptr;
+    HANDLE g_modInitReturnedEvent = nullptr;
+
+    bool FinishSkinSetup()
+    {
+        if (!InitializeProgressCircleUi())
+        {
+            return false;
+        }
+
+        SkinTargets targets{};
+        if (!ResolveSkinTargets(&targets) || !InstallSkinHooks(targets))
+        {
+            ShutdownProgressCircleUi();
+            ReleaseOwnedSkinTargetModules();
+            return false;
+        }
+
+        return true;
+    }
+
+    DWORD WINAPI DeferredSkinSetupThread(LPVOID)
+    {
+        if (g_unloading.load(std::memory_order_acquire))
+        {
+            return 0;
+        }
+
+        if (!FinishSkinSetup())
+        {
+            Wh_Log(L"Deferred skin setup failed");
+            return 0;
+        }
+
+        // Wh_ApplyHookOperations is allowed only after Wh_ModInit returns.
+        if (g_modInitReturnedEvent)
+        {
+            WaitForSingleObject(g_modInitReturnedEvent, INFINITE);
+        }
+
+        if (g_unloading.load(std::memory_order_acquire))
+        {
+            return 0;
+        }
+
+        if (!Wh_ApplyHookOperations())
+        {
+            Wh_Log(L"Deferred skin setup: applying hooks failed");
+            return 0;
+        }
+
+        Wh_Log(L"File Operation Styler " WH_MOD_VERSION
+               L" hooks applied after Explorer started");
+        return 0;
+    }
+
+    void StopDeferredSkinSetup()
+    {
+        if (g_modInitReturnedEvent)
+        {
+            SetEvent(g_modInitReturnedEvent);
+        }
+
+        if (g_deferredInitThread)
+        {
+            WaitForSingleObject(g_deferredInitThread, INFINITE);
+            CloseHandle(g_deferredInitThread);
+            g_deferredInitThread = nullptr;
+        }
+
+        if (g_modInitReturnedEvent)
+        {
+            CloseHandle(g_modInitReturnedEvent);
+            g_modInitReturnedEvent = nullptr;
+        }
+    }
+
 } // namespace
 
 BOOL Wh_ModInit()
@@ -12635,22 +12718,41 @@ BOOL Wh_ModInit()
 
     LoadSettings();
 
-    if (!InitializeProgressCircleUi())
+    // Symbol lookup can wait on the network the first time, or after a
+    // Windows update. Keep that wait off Explorer's startup path.
+    g_modInitReturnedEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (g_modInitReturnedEvent)
     {
-        return FALSE;
+        g_deferredInitThread =
+            CreateThread(nullptr, 0, DeferredSkinSetupThread, nullptr, 0,
+                         nullptr);
     }
 
-    SkinTargets targets{};
-    if (!ResolveSkinTargets(&targets) || !InstallSkinHooks(targets))
+    if (!g_deferredInitThread)
     {
-        ShutdownProgressCircleUi();
-        ReleaseOwnedSkinTargetModules();
-        return FALSE;
+        if (g_modInitReturnedEvent)
+        {
+            CloseHandle(g_modInitReturnedEvent);
+            g_modInitReturnedEvent = nullptr;
+        }
+
+        if (!FinishSkinSetup())
+        {
+            return FALSE;
+        }
     }
 
     Wh_Log(L"File Operation Styler " WH_MOD_VERSION
            L" initialization complete");
     return TRUE;
+}
+
+void Wh_ModAfterInit()
+{
+    if (g_modInitReturnedEvent)
+    {
+        SetEvent(g_modInitReturnedEvent);
+    }
 }
 
 void Wh_ModBeforeUninit()
@@ -12659,6 +12761,8 @@ void Wh_ModBeforeUninit()
     {
         return;
     }
+
+    StopDeferredSkinSetup();
 
     Wh_Log(L"File Operation Styler " WH_MOD_VERSION
            L" presentation teardown started");
@@ -12693,9 +12797,10 @@ void Wh_ModUninit()
 
 BOOL Wh_ModSettingsChanged(BOOL *bReload)
 {
+    LoadSettings();
     if (bReload)
     {
-        *bReload = TRUE;
+        *bReload = FALSE;
     }
     return TRUE;
 }
